@@ -2,16 +2,16 @@
 
 ## Objetivo
 
-Aplicar tres mejoras de resiliencia a la arquitectura BFF del proyecto EP, en orden prioritario, antes de crear políticas de desarrollo inmutables.
+Aplicar mejoras de resiliencia y refactorización a la arquitectura BFF del proyecto EP, en orden prioritario, antes de crear políticas de desarrollo inmutables.
 
 ---
 
 ## Arquitectura Actual
 
 - **23 API clients** en `EPC/Services/`
-- Todos usan `EpServiciosTriggerClient` como base con `GetAsync`, `SendAsync`
+- **1 archivo gigante**: `EpServiciosTriggerClient.cs` (775 líneas) que mezcla todos los dominios
 - Timeout fijo en 45s, sin retry, sin circuit breakers
-- DTOs internos definidos localmente en cada cliente (ej: `CarteraClienteApiDto`)
+- DTOs internos definidos localmente en cada cliente
 
 ```
 EPC (WPF) ──► EpServiciosTriggerClient ──► EP.Servicios (API) ──► MySQL
@@ -104,6 +104,63 @@ Extender `ResilientHttpClient.cs` con Circuit Breaker por dominio:
 
 ---
 
+### SEMANA 4 — Refactorización EpServiciosTriggerClient
+**Prioridad: ALTA** — Eliminar deuda técnica y normalizar arquitectura
+
+#### Problema
+`EpServiciosTriggerClient.cs` tiene 775 líneas mezclando métodos de todos los dominios (Inventario, Ventas, Compras, Cartera). Viola el principio de responsabilidad única y dificulta mantenimiento.
+
+#### Solución
+Migrar cada método a su API client especializado correspondiente:
+
+| Método en EpServiciosTriggerClient | Migrar a |
+|-----------------------------------|----------|
+| InitializeProductInventoryAsync | InventarioApiClient |
+| RegisterInventoryMovementAsync | InventarioApiClient |
+| EmitInvoiceAsync | VentasFacturacionApiClient |
+| GetCompraAsync | ComprasApiClient |
+| GetPagoAsync | CarteraApiClient |
+| ... (todos los métodos) | API client del dominio correspondiente |
+
+#### Regla de Clases Grandes (>150 líneas)
+Cuando una clase exceda el límite de 150 líneas de código:
+1. Si va a seguir ingresando código → convertir a `partial class`
+2. Crear carpeta con el nombre de la clase
+3. Meter todos los archivos parciales en esa carpeta
+
+Ejemplo de estructura:
+```
+EPC/Services/
+└── EpServiciosTriggerClient/
+    ├── EpServiciosTriggerClient.cs
+    ├── EpServiciosTriggerClient.Inventario.cs
+    ├── EpServiciosTriggerClient.Ventas.cs
+    └── EpServiciosTriggerClient.Compras.cs
+```
+
+#### Pasos
+1. Mapear todos los métodos de `EpServiciosTriggerClient` por dominio
+2. Verificar que cada API client destino exista y tenga los métodos equivalentes
+3. Migrar métodos uno a uno:
+   - Copiar método a API client destino
+   - Actualizar todos los llamadores (ViewModels, otros services)
+   - Eliminar método de `EpServiciosTriggerClient`
+4. Eliminar `EpServiciosTriggerClient.cs` cuando esté vacío
+5. Build + verificar `dotnet build EPC/EPC.sln`
+
+#### Complejidad: Alta
+#### Tiempo: 4-5 días
+
+#### Archivos objetivo
+- `EPC/Services/EpServiciosTriggerClient.cs` → migrar a...
+- `EPC/Services/CarteraApiClient.cs`
+- `EPC/Services/InventarioApiClient.cs`
+- `EPC/Services/VentasFacturacionApiClient.cs`
+- `EPC/Services/ComprasApiClient.cs`
+- (y otros API clients que correspondan)
+
+---
+
 ## Verificación por Semana
 
 | Semana | Criterio de aceptación |
@@ -111,20 +168,52 @@ Extender `ResilientHttpClient.cs` con Circuit Breaker por dominio:
 | Semana 1 | Build limpio + retry visible en logs al simular fallo de red |
 | Semana 2 | Script ejecuta en post-build + `.dto-versions.json` se actualiza |
 | Semana 3 | Circuit breaker abre después de 5 fallos + se recupera |
+| Semana 4 | EpServiciosTriggerClient.cs eliminado + todos los métodos en API clients |
 
 ---
 
 ## Dependencias
 
 ```
-Semana 1 (Retry) → Semana 2 (DTO Versioning) → Semana 3 (Circuit Breakers)
-     (base)              (documentación)              (resiliencia)
+Semana 1 (Retry) → Semana 2 (DTO Versioning) → Semana 3 (Circuit Breakers) → Semana 4 (Refactor)
+     (base)              (documentación)              (resiliencia)           (limpieza)
 ```
+
+---
+
+## Reglas Inmutables (Principios de Desarrollo EP)
+
+### Regla de Tamaño de Clase
+**Límite: 150 líneas por clase**
+
+Cuando una clase exceda 150 líneas y va a seguir recibiendo código:
+1. Convertir a `partial class`
+2. Crear carpeta con el nombre de la clase
+3. Organizar métodos en archivos parciales por responsabilidad
+4. Documentar en el nombre del archivo qué contiene
+
+### Regla de Responsabilidad Única
+**Una clase = una responsabilidad**
+
+- No mezclar métodos de dominios distintos en la misma clase
+- Si una clase hace más de una cosa, dividirla
+- Los API clients deben ser específicos por dominio
+
+### Regla de Eliminación de Legacy
+**Cuando hay alternativa moderna, migrar y eliminar lo viejo**
+
+- `EpServiciosTriggerClient` → API clients por dominio
+- No mantener código duplicado o alternativas redundantes
 
 ---
 
 ## Ubicación
 
-- Repo: `github.com/marlito22/workep`
+- Repo: `github.com/EP-Technologies/Workep`
 - Proyecto EP: `C:\EPTechnologies\EP`
 - Workep local: `C:\Users\Aethron\.mavis\workep\`
+
+---
+
+*Última actualización: 2026-06-02*
+*Agregado: Semana 4 - Refactorización EpServiciosTriggerClient + Regla de clases parciales*
